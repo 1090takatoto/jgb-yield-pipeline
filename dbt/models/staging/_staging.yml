@@ -1,0 +1,16 @@
+version: 2
+
+models:
+  - name: stg_jgb_yields
+    description: 1基準日×1年限で1行の利回り（%）
+    columns:
+      - name: base_date
+        data_tests: [not_null]
+      - name: tenor_years
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 40]
+      - name: yield_pct
+        data_tests: [not_null]

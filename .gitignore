@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+# 取り込んだデータと DuckDB のファイルは、毎回作り直すので入れない（元データは財務省のサイトにある）
+data/
+dbt/target/
+dbt/logs/
+logs/
+*.tmp
+# dbt が作る利用者ごとのID。人ごとに違うので入れない
+dbt/.user.yml

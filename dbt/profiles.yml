@@ -1,0 +1,9 @@
+# 接続先。DuckDB の1ファイルに全部入れる（サーバーが要らず、無料で動く）
+# パスはリポジトリのルートから見たもの
+jgb_yield:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: data/warehouse.duckdb
+      threads: 1

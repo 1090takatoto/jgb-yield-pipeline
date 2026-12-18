@@ -1,0 +1,25 @@
+version: 2
+
+models:
+  - name: fct_jgb_yield_daily
+    description: 日次の利回り（%）。1基準日×1年限で1行
+  - name: mart_yield_curve
+    description: 最新・1か月前・1年前の3時点のイールドカーブ
+    columns:
+      - name: snapshot
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["最新", "1か月前", "1年前"]
+      - name: as_of
+        data_tests: [not_null]
+  - name: mart_spread_daily
+    description: 2年・10年・30年の利回りと、10年−2年の差（bp）
+    columns:
+      - name: base_date
+        data_tests: [not_null, unique]
+  - name: mart_month_end
+    description: 各月の最終営業日の値
+    columns:
+      - name: month
+        data_tests: [not_null, unique]

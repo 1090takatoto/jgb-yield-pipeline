@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: mof
+    description: >
+      財務省「国債金利情報」（https://www.mof.go.jp/jgbs/reference/interest_rate/index.htm）を
+      pipeline/ingest.py で UTF-8・西暦・空欄に整えた CSV。公共データ利用規約（第1.0版）。
+    meta:
+      external_location: "data/raw/{name}.csv"
+    tables:
+      - name: jgb_yields
+        description: 1行が1基準日。列 y1〜y40 が年限ごとの利回り（%）。値のない年限は空欄
+        columns:
+          - name: date
+            data_tests: [not_null, unique]

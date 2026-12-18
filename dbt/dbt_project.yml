@@ -1,0 +1,23 @@
+# 国債金利のデータ基盤（dbt + DuckDB）
+# 実行はリポジトリのルートから: dbt build --project-dir dbt --profiles-dir dbt
+name: jgb_yield
+version: "1.0.0"
+profile: jgb_yield
+
+model-paths: ["models"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  jgb_yield:
+    # staging は元のデータを型と形だけ整える層。何度でも作り直せるので view にする
+    staging:
+      +materialized: view
+    # marts はページや分析が読む層。読むたびに計算しないよう table にする
+    marts:
+      +materialized: table
+
+flags:
+  # 利用状況を dbt Labs に送らない
+  send_anonymous_usage_stats: false

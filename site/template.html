@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>国債金利ダッシュボード（毎日自動更新）</title>
+<meta name="description" content="財務省の国債金利を毎日取り込み、dbt で加工・検査して描くダッシュボード">
+<style>
+  /* 色は役割の名前で使う。明るい画面と暗い画面の値は、ここだけで切り替える */
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface-1: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --series-3: #00b894;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface-1: #191919;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root {
+    background: var(--page);
+    color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    line-height: 1.6;
+    min-height: 100vh;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 24px; font-weight: 600; margin: 0 0 4px; }
+  h2 { font-size: 16px; font-weight: 600; margin: 0; }
+  .sub { color: var(--text-secondary); font-size: 14px; margin: 0; }
+  a { color: inherit; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 24px 0; }
+  .tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; }
+  .tile { padding: 16px; }
+  .tile .label { font-size: 13px; color: var(--text-secondary); }
+  .tile .value { font-size: 28px; font-weight: 600; margin: 2px 0; }
+  .tile .delta { font-size: 12px; color: var(--text-secondary); }
+
+  .card { padding: 20px; margin-top: 16px; }
+  .card header { margin-bottom: 8px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-secondary); margin: 8px 0 4px; padding: 0; list-style: none; }
+  .legend li { display: flex; align-items: center; gap: 6px; }
+  .key { width: 16px; height: 2px; border-radius: 1px; display: inline-block; }
+  .chart { position: relative; width: 100%; }
+  .chart svg { display: block; overflow: visible; }
+  .chart .hit { cursor: crosshair; }
+  .chart .hit:focus { outline: none; }
+  .chart .hit:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+  .tick { font-size: 11px; fill: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .ref-label { font-size: 11px; fill: var(--text-secondary); }
+
+  .tooltip {
+    position: absolute; pointer-events: none; z-index: 2; min-width: 150px;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+  .tooltip .head { color: var(--text-secondary); margin-bottom: 4px; }
+  .tooltip .row { display: flex; align-items: center; gap: 8px; }
+  .tooltip .row strong { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 56px; }
+  .tooltip .row span { color: var(--text-secondary); }
+
+  .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 32px 0 0; font-size: 14px; }
+  .filters .name { color: var(--text-secondary); margin-right: 4px; }
+  .filters button {
+    font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; cursor: pointer;
+  }
+  .filters button[aria-pressed="true"] { border-color: var(--text-primary); font-weight: 600; }
+
+  details { margin-top: 12px; font-size: 13px; }
+  summary { cursor: pointer; color: var(--text-secondary); }
+  .table-wrap { max-height: 320px; overflow: auto; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary); font-weight: 600; }
+
+  footer { margin-top: 32px; font-size: 12px; color: var(--text-secondary); }
+  footer p { margin: 4px 0; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+  <h1>国債金利ダッシュボード</h1>
+  <p class="sub">財務省が公表する国債の利回りを毎日取り込み、加工・検査してから描いています。基準日 <span id="latest"></span></p>
+
+  <section class="tiles" id="tiles" aria-label="最新の利回り"></section>
+
+  <section class="card" aria-labelledby="h-curve">
+    <header>
+      <h2 id="h-curve">イールドカーブ（年限ごとの利回り）</h2>
+      <p class="sub">最新・1か月前・1年前の3時点。横軸は残りの年数（年限）</p>
+    </header>
+    <ul class="legend" id="legend-curve"></ul>
+    <div class="chart" id="chart-curve"></div>
+    <details><summary>表で見る</summary><div class="table-wrap" id="table-curve"></div></details>
+  </section>
+
+  <div class="filters" role="group" aria-label="期間" id="filters">
+    <span class="name">期間</span>
+  </div>
+
+  <section class="card" aria-labelledby="h-trend">
+    <header>
+      <h2 id="h-trend">2年・10年・30年の利回りの推移</h2>
+      <p class="sub" id="sub-trend"></p>
+    </header>
+    <ul class="legend" id="legend-trend"></ul>
+    <div class="chart" id="chart-trend"></div>
+    <details><summary>表で見る</summary><div class="table-wrap" id="table-trend"></div></details>
+  </section>
+
+  <section class="card" aria-labelledby="h-spread">
+    <header>
+      <h2 id="h-spread">長短の金利差（10年 − 2年）</h2>
+      <p class="sub" id="sub-spread"></p>
+    </header>
+    <div class="chart" id="chart-spread"></div>
+    <details><summary>表で見る</summary><div class="table-wrap" id="table-spread"></div></details>
+  </section>
+
+  <footer>
+    <p>出典：<a href="https://www.mof.go.jp/jgbs/reference/interest_rate/index.htm">財務省「国債金利情報」</a>（公共データ利用規約 第1.0版）を加工して作成</p>
+    <p>仕組み：<a href="https://github.com/1090takatoto/jgb-yield-pipeline">GitHub のリポジトリ</a>（Python で取り込み → dbt + DuckDB で加工・検査 → このページを作成。GitHub Actions で毎日更新）</p>
+    <p>データの取得：<span id="fetched"></span>。このページは投資の助言ではありません。</p>
+  </footer>
+</main>
+</div>
+
+<script>
+"use strict";
+const DATA = /*__DATA__*/null;
+const SVG = "http://www.w3.org/2000/svg";
+
+// ---- 書式 ----
+const minus = (s) => s.replace("-", "\u2212");
+const fmtPct = (v, d = 3) => (v == null ? "\u2014" : minus(v.toFixed(d)) + "%");
+const fmtBp = (v, signed = false) =>
+  v == null ? "\u2014" : (signed && v > 0 ? "+" : "") + minus(v.toFixed(1)) + "bp";
+const toTime = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10));
+const fmtDate = (t) => { const d = new Date(t); return `${d.getUTCFullYear()}/${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+
+/** DOM の要素を作る。文字は必ず textContent で入れる（データ由来の文字を HTML として解釈させない） */
+function h(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function s(tag, attrs = {}, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    // 色の変数（var(--…)）は、SVG の属性では効かないブラウザがあるので style で渡す
+    if ((k === "stroke" || k === "fill") && String(v).startsWith("var(")) e.style.setProperty(k, v);
+    else e.setAttribute(k, v);
+  }
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+/** 目盛りを「きりのよい」間隔で返す（例: 0, 0.5, 1.0, ...） */
+function niceTicks(min, max, count = 5) {
+  const span = max - min || 1;
+  const raw = span / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((st) => st >= raw);
+  const start = Math.floor(min / step) * step;
+  const ticks = [];
+  for (let v = start; v <= max + step * 0.5; v += step) ticks.push(+v.toFixed(10));
+  return { ticks, step };
+}
+
+/** 期間の長さに合わせて、時間軸の目盛り（UTC の時刻）を返す */
+function timeTicks(t0, t1) {
+  const years = (t1 - t0) / (365.25 * 864e5);
+  const out = [];
+  if (years > 2.5) {
+    const every = years > 25 ? 5 : years > 10 ? 2 : 1;
+    const y0 = new Date(t0).getUTCFullYear();
+    for (let y = Math.ceil(y0 / every) * every; ; y += every) {
+      const t = Date.UTC(y, 0, 1);
+      if (t > t1) break;
+      if (t >= t0) out.push({ t, label: String(y) });
+    }
+  } else {
+    const d = new Date(t0);
+    for (let y = d.getUTCFullYear(), m = d.getUTCMonth() + 1; ; m += 3) {
+      const t = Date.UTC(y, m, 1);
+      if (t > t1) break;
+      const dd = new Date(t);
+      if (t >= t0) out.push({ t, label: `${dd.getUTCFullYear()}/${dd.getUTCMonth() + 1}` });
+    }
+  }
+  return out;
+}
+
+/**
+ * 折れ線グラフを描く。
+ * opts.series: [{name, color, pts: [{x, y}]}]（どの系列も同じ x の並び）
+ * opts.xTicks: [{t, label}]、opts.xLabel(x): ツールチップの見出し、opts.yFmt(v): 値の書式
+ * opts.ref: {y, label} 基準線（なければ null）
+ */
+function lineChart(host, opts) {
+  host.replaceChildren();
+  const W = Math.max(300, host.clientWidth);
+  const H = opts.height || 280;
+  const m = { top: 12, right: opts.ref ? 72 : 16, bottom: 28, left: 52 };
+  const iw = W - m.left - m.right, ih = H - m.top - m.bottom;
+
+  // 縦軸の範囲：全系列の値と基準線が入るようにし、上下に少し余白を足す
+  const ys = opts.series.flatMap((se) => se.pts.map((p) => p.y)).filter((v) => v != null);
+  if (opts.ref) ys.push(opts.ref.y);
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  const pad = (hi - lo) * 0.06 || 0.5;
+  const { ticks: yTicks } = niceTicks(lo - pad, hi + pad, 5);
+  lo = yTicks[0]; hi = yTicks[yTicks.length - 1];
+
+  const xs = opts.series[0].pts.map((p) => p.x);
+  const x0 = opts.xDomain ? opts.xDomain[0] : xs[0];
+  const x1 = opts.xDomain ? opts.xDomain[1] : xs[xs.length - 1];
+  const X = (x) => m.left + ((x - x0) / (x1 - x0 || 1)) * iw;
+  const Y = (y) => m.top + (1 - (y - lo) / (hi - lo)) * ih;
+
+  const svg = s("svg", { width: W, height: H, role: "img", "aria-label": opts.aria });
+
+  // 目盛りの線（横の細い線）と、縦軸の数字
+  for (const v of yTicks) {
+    svg.append(s("line", { x1: m.left, x2: W - m.right, y1: Y(v), y2: Y(v), stroke: "var(--grid)", "stroke-width": 1 }));
+    svg.append(s("text", { x: m.left - 8, y: Y(v) + 4, "text-anchor": "end", class: "tick" }, opts.yTick(v)));
+  }
+  // 下の軸と、横軸の数字
+  svg.append(s("line", { x1: m.left, x2: W - m.right, y1: m.top + ih, y2: m.top + ih, stroke: "var(--axis)", "stroke-width": 1 }));
+  for (const tk of opts.xTicks) {
+    svg.append(s("text", { x: X(tk.t), y: H - 8, "text-anchor": "middle", class: "tick" }, tk.label));
+  }
+  // 基準線（破線）。名前と数を右端に書く
+  if (opts.ref) {
+    svg.append(s("line", { x1: m.left, x2: W - m.right, y1: Y(opts.ref.y), y2: Y(opts.ref.y),
+      stroke: "var(--text-secondary)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+    svg.append(s("text", { x: W - m.right + 6, y: Y(opts.ref.y) + 4, class: "ref-label" }, opts.ref.label));
+  }
+  // 折れ線。値のない所（30年の初期など）は線を切る
+  for (const se of opts.series) {
+    let d = "", pen = false;
+    for (const p of se.pts) {
+      if (p.y == null) { pen = false; continue; }
+      d += `${pen ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`;
+      pen = true;
+    }
+    svg.append(s("path", { d, fill: "none", stroke: se.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  }
+
+  // ---- カーソルを合わせた時の表示（縦線・点・ツールチップ）。キーボードの左右でも動かせる ----
+  const cross = s("line", { y1: m.top, y2: m.top + ih, stroke: "var(--text-secondary)", "stroke-width": 1, visibility: "hidden" });
+  const dots = opts.series.map((se) => s("circle", { r: 4, fill: se.color, stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }));
+  const hit = s("rect", { x: m.left, y: m.top, width: iw, height: ih, fill: "transparent", class: "hit", tabindex: 0,
+    "aria-label": opts.aria + "。左右の矢印キーで値を読めます" });
+  svg.append(cross, ...dots, hit);
+  host.append(svg);
+
+  const tip = h("div", { class: "tooltip", hidden: "" });
+  host.append(tip);
+  let idx = xs.length - 1;
+
+  function show(i) {
+    idx = Math.max(0, Math.min(xs.length - 1, i));
+    const x = X(xs[idx]);
+    cross.setAttribute("x1", x); cross.setAttribute("x2", x); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(h("div", { class: "head" }, opts.xLabel(xs[idx])));
+    opts.series.forEach((se, k) => {
+      const v = se.pts[idx].y;
+      if (v == null) { dots[k].setAttribute("visibility", "hidden"); }
+      else { dots[k].setAttribute("cx", x); dots[k].setAttribute("cy", Y(v)); dots[k].setAttribute("visibility", "visible"); }
+      const row = h("div", { class: "row" });
+      const key = h("i", { class: "key" }); key.style.background = se.color;
+      row.append(key, h("strong", {}, opts.yFmt(v)));
+      if (opts.series.length > 1) row.append(h("span", {}, se.name));
+      tip.append(row);
+    });
+    tip.hidden = false;
+    // ツールチップは、縦線の左右の空いているほうに出す
+    const tw = tip.offsetWidth;
+    tip.style.left = (x + 12 + tw > W ? x - 12 - tw : x + 12) + "px";
+    tip.style.top = m.top + "px";
+  }
+  function hide() {
+    cross.setAttribute("visibility", "hidden");
+    dots.forEach((d) => d.setAttribute("visibility", "hidden"));
+    tip.hidden = true;
+  }
+  function nearest(px) {
+    const xv = x0 + ((px - m.left) / iw) * (x1 - x0);
+    let lo2 = 0, hi2 = xs.length - 1;
+    while (hi2 - lo2 > 1) { const mid = (lo2 + hi2) >> 1; if (xs[mid] < xv) lo2 = mid; else hi2 = mid; }
+    return Math.abs(xs[lo2] - xv) <= Math.abs(xs[hi2] - xv) ? lo2 : hi2;
+  }
+  hit.addEventListener("pointermove", (e) => {
+    const r = svg.getBoundingClientRect();
+    show(nearest(e.clientX - r.left));
+  });
+  hit.addEventListener("pointerleave", hide);
+  hit.addEventListener("focus", () => show(idx));
+  hit.addEventListener("blur", hide);
+  hit.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 10 : 1;
+    if (e.key === "ArrowLeft") { show(idx - step); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { show(idx + step); e.preventDefault(); }
+    else if (e.key === "Home") { show(0); e.preventDefault(); }
+    else if (e.key === "End") { show(xs.length - 1); e.preventDefault(); }
+  });
+}
+
+/** 凡例（2系列以上の時だけ）。色の線の横に、名前を文字色で書く */
+function legend(ul, series) {
+  ul.replaceChildren();
+  for (const se of series) {
+    const key = h("i", { class: "key" }); key.style.background = se.color;
+    const li = h("li"); li.append(key, document.createTextNode(se.name));
+    ul.append(li);
+  }
+}
+
+/** 表（グラフと同じ値を、表でも読めるようにする） */
+function table(host, head, body) {
+  const t = h("table");
+  const tr = h("tr"); head.forEach((c) => tr.append(h("th", { scope: "col" }, c)));
+  const thead = h("thead"); thead.append(tr); t.append(thead);
+  const tb = h("tbody");
+  for (const r of body) { const row = h("tr"); r.forEach((c) => row.append(h("td", {}, c))); tb.append(row); }
+  t.append(tb);
+  host.replaceChildren(t);
+}
+
+// ---- 数字の札 ----
+function renderTiles() {
+  const box = document.getElementById("tiles");
+  box.replaceChildren();
+  const add = (label, value, d1m, d1y) => {
+    const tile = h("div", { class: "tile" });
+    tile.append(h("div", { class: "label" }, label), h("div", { class: "value" }, value),
+      h("div", { class: "delta" }, `1か月前比 ${fmtBp(d1m, true)}`),
+      h("div", { class: "delta" }, `1年前比 ${fmtBp(d1y, true)}`));
+    box.append(tile);
+  };
+  for (const t of DATA.tiles) add(`${t.label}の利回り`, fmtPct(t.value), t.d1m, t.d1y);
+  const sp = DATA.spread_tile;
+  add("長短の金利差（10年 − 2年）", fmtBp(sp.value), sp.d1m, sp.d1y);
+}
+
+// ---- イールドカーブ ----
+const COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+function renderCurve() {
+  const names = ["最新", "1か月前", "1年前"];
+  const series = names.map((n, k) => ({
+    name: `${n}（${fmtDate(toTime(DATA.as_of[n]))}）`, color: COLORS[k],
+    pts: DATA.curve.filter((r) => r.snapshot === n).map((r) => ({ x: r.tenor_years, y: r.yield_pct })),
+  }));
+  legend(document.getElementById("legend-curve"), series);
+  lineChart(document.getElementById("chart-curve"), {
+    series, xDomain: [0, 40], height: 280,
+    xTicks: [1, 5, 10, 15, 20, 25, 30, 40].map((t) => ({ t, label: `${t}年` })),
+    xLabel: (x) => `${x}年`, yFmt: (v) => fmtPct(v), yTick: (v) => minus(v.toFixed(1)) + "%",
+    aria: "イールドカーブ。最新・1か月前・1年前の年限ごとの利回り",
+  });
+  const tenors = series[0].pts.map((p) => p.x);
+  table(document.getElementById("table-curve"), ["年限", ...names],
+    tenors.map((t, i) => [`${t}年`, ...series.map((se) => fmtPct(se.pts[i].y))]));
+}
+
+// ---- 期間で切り替える2つのグラフ ----
+const RANGES = [
+  { key: "1y", label: "1年", years: 1 }, { key: "5y", label: "5年", years: 5 },
+  { key: "10y", label: "10年", years: 10 }, { key: "20y", label: "20年", years: 20 },
+  { key: "all", label: "全期間", years: null },
+];
+let range = "10y";
+
+function rangeRows() {
+  const r = RANGES.find((x) => x.key === range);
+  const latest = toTime(DATA.latest_date);
+  const from = r.years == null ? -Infinity : latest - r.years * 365.25 * 864e5;
+  // 日次の点は直近 daily_years 年分だけ入っている。それより長い期間は月末の値を使う
+  const daily = r.years != null && r.years <= DATA.daily_years;
+  const src = daily ? DATA.daily : DATA.month_end;
+  return { daily, rows: src.filter((x) => toTime(x.base_date) >= from).map((x) => ({ ...x, t: toTime(x.base_date) })) };
+}
+
+function renderRanged() {
+  const { daily, rows } = rangeRows();
+  const ticks = timeTicks(rows[0].t, rows[rows.length - 1].t);
+  // 見出しは実際の基準日にする（今月の点は月末ではなく、最新の日の値のため）
+  const xLabel = fmtDate;
+  const grain = daily ? "日ごとの値" : "各月の最終営業日の値";
+  document.getElementById("sub-trend").textContent = `${grain}。30年は1999年から`;
+  document.getElementById("sub-spread").textContent = `${grain}。単位は bp（0.01%）。差がマイナスなら、長期より短期の金利が高い状態`;
+
+  const trend = [["10年", "y10"], ["2年", "y2"], ["30年", "y30"]].map(([name, key], k) => ({
+    name, color: COLORS[k], pts: rows.map((r) => ({ x: r.t, y: r[key] })),
+  }));
+  legend(document.getElementById("legend-trend"), trend);
+  lineChart(document.getElementById("chart-trend"), {
+    series: trend, height: 300, xTicks: ticks, xLabel, yFmt: (v) => fmtPct(v),
+    yTick: (v) => minus(v.toFixed(1)) + "%", aria: "2年・10年・30年の利回りの推移",
+  });
+  table(document.getElementById("table-trend"), ["基準日", "10年", "2年", "30年"],
+    rows.slice().reverse().map((r) => [fmtDate(r.t), fmtPct(r.y10), fmtPct(r.y2), fmtPct(r.y30)]));
+
+  const spread = [{ name: "10年 − 2年", color: "var(--series-1)", pts: rows.map((r) => ({ x: r.t, y: r.spread_10y_2y_bp })) }];
+  lineChart(document.getElementById("chart-spread"), {
+    series: spread, height: 240, xTicks: ticks, xLabel, yFmt: (v) => fmtBp(v),
+    yTick: (v) => minus(String(Math.round(v))), ref: { y: 0, label: "差ゼロ 0bp" },
+    aria: "長短の金利差（10年 − 2年）の推移。単位は bp",
+  });
+  table(document.getElementById("table-spread"), ["基準日", "10年 − 2年"],
+    rows.slice().reverse().map((r) => [fmtDate(r.t), fmtBp(r.spread_10y_2y_bp)]));
+}
+
+function renderFilters() {
+  const box = document.getElementById("filters");
+  for (const r of RANGES) {
+    const b = h("button", { type: "button", "aria-pressed": String(r.key === range) }, r.label);
+    b.addEventListener("click", () => {
+      range = r.key;
+      box.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      renderRanged();
+    });
+    box.append(b);
+  }
+}
+
+function renderAll() { renderCurve(); renderRanged(); }
+
+document.getElementById("latest").textContent = fmtDate(toTime(DATA.latest_date));
+document.getElementById("fetched").textContent = DATA.fetched_at.replace("T", " ").slice(0, 16) + "（日本時間）";
+renderTiles();
+renderFilters();
+renderAll();
+let timer;
+window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(renderAll, 150); });
+</script>
+</body>
+</html>

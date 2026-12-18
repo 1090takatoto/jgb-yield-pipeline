@@ -1,0 +1,51 @@
+# 毎日の更新：財務省の CSV を取り込み → dbt で加工・検査 → ページを作り直してコミットする。
+# どこかの検査で止まったら、ジョブが失敗して GitHub からメールが届く。ページは前の日のまま残る
+name: daily-update
+
+on:
+  schedule:
+    # 平日の 22:00（日本時間）。財務省の公表時刻は確かめていないので、夜の遅めにした
+    - cron: "0 13 * * 1-5"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["pipeline/**", "dbt/**", "site/**", "tests/**", "requirements.txt", ".github/workflows/daily.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Ingest (MOF CSV)
+        run: python pipeline/ingest.py
+      - name: dbt build (models + data tests)
+        run: dbt build --project-dir dbt --profiles-dir dbt
+      - name: Build page
+        run: python pipeline/build_site.py
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "site: update $(date -u +%F)"
+            git push
+          fi
